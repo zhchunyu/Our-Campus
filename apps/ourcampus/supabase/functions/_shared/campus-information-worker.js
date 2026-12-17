@@ -130,7 +130,9 @@ export function createInformationWorker(env, fetcher = fetch) {
   async function deliveryContext(notice) {
     if (notice.related_type === 'event') {
       const [event] = await db(`campus_events?id=eq.${encodeURIComponent(notice.related_id)}&select=status,end_at,information_revision,information_scope,location_id,information_kind`)
-      if (!event || !['active', 'closed'].includes(event.status)) return null
+      if (!event || !['active', 'closed'].includes(event.status)
+        || !['all', 'subscribers'].includes(event.information_scope)
+        || !Number.isSafeInteger(event.information_revision) || event.information_revision < 1) return null
       if (notice.dedupe_key !== `information-event:${notice.related_id}:${event.information_revision}`) return null
       if (event.status !== 'closed' && !(Date.parse(event.end_at) > Date.now())) return null
       if (event.information_scope !== 'all' && !await subscribed(notice.recipient_id, event.location_id, event.information_kind)) return null
@@ -155,47 +157,85 @@ export function createInformationWorker(env, fetcher = fetch) {
     }
     return { event: null }
   }
-  async function push(job) {
-    const [notice] = await db(`notifications?id=eq.${job.target_id}&select=*`)
-    if (!notice || notice.read_at || notice.context?.delivery === 'in-app' || !await deliveryContext(notice)) return false
-    const devices = await db(`campus_push_devices?user_id=eq.${notice.recipient_id}&enabled=eq.true&updated_at=gte.${encodeURIComponent(new Date(Date.now() - 90 * 86400000).toISOString())}&select=id,cid`)
-    if (!devices.length) return true // 没有开启系统通知的设备，站内记录仍保留。
-    let token = await getPushToken()
+  // 读取通知和该通知的全部受理记录，同一快照下排除已受理设备。
+  async function unreadNotice(id) {
+    const [notice] = await db(`notifications?id=eq.${encodeURIComponent(id)}&select=*,campus_push_receipts(device_id)`)
+    if (!notice || notice.id !== id || !notice.recipient_id || notice.read_at !== null || notice.context?.delivery === 'in-app') return null
+    if (!Array.isArray(notice.campus_push_receipts)) throw new Error('invalid_response')
+    return notice
+  }
+  const hasReceipt = (notice, device) => notice.campus_push_receipts.some((row) => row.device_id === device.id)
+  const deviceCutoff = () => Date.now() - 90 * 86400000
+  async function activeDevices(recipient, id) {
+    const filter = id ? `&id=eq.${encodeURIComponent(id)}` : ''
+    const since = encodeURIComponent(new Date(deviceCutoff()).toISOString())
+    const rows = await db(`campus_push_devices?user_id=eq.${encodeURIComponent(recipient)}${filter}&provider=eq.getui&enabled=eq.true&updated_at=gte.${since}&select=id,user_id,installation_id,cid,provider,enabled,updated_at`)
+    return rows.filter(d => d.id && (!id || d.id === id) && d.user_id === recipient && d.provider === 'getui'
+      && d.enabled === true && d.installation_id && d.cid && Date.parse(d.updated_at) >= deviceCutoff())
+  }
+  function pushContent(notice) {
     const intent = `intent://notifications/detail#Intent;scheme=ourcampus-push;package=cn.edu.sxau.campustwin;component=cn.edu.sxau.campustwin/cn.edu.sxau.campustwin.MainActivity;launchFlags=0x04000000;S.campusNoticeId=${notice.id};end`
-    const content = { title: safeText(notice.title).slice(0, 32), body: notice.type === 'campus-event'
+    return { title: safeText(notice.title).slice(0, 32), body: notice.type === 'campus-event'
       ? safeText(notice.body).slice(0, 100) : '你关注的校园信息有更新，点击查看详情。', click_type: 'intent', intent }
-    for (const device of devices) {
-      const previous = await db(`campus_push_receipts?notification_id=eq.${notice.id}&device_id=eq.${device.id}&select=accepted_at`)
-      if (previous.length) continue
-      const current = await deliveryContext(notice)
-      if (!current) return false
-      const { event } = current
-      // request_id 对同一通知与设备稳定；数据库保存已受理设备，重试不重复已完成发送。
-      const ttl = event && event.status !== 'closed' ? Math.min(7200000, Math.max(1000, Date.parse(event.end_at) - Date.now())) : 7200000
-      const payload = { request_id: (await digest(`${notice.id}:${device.id}`)).slice(0, 32),
-        settings: { ttl }, audience: { cid: [device.cid] },
+  }
+  async function sendDevice(notice, device) {
+    // 请求标识按通知、设备固定。刷新令牌也要重新核对业务来源、通知和绑定。
+    const requestId = (await digest(`${notice.id}:${device.id}`)).slice(0, 32)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const token = await getPushToken()
+      const context = await deliveryContext(notice)
+      if (!context) return 'notice_invalid'
+      const [current, [bound]] = await Promise.all([unreadNotice(notice.id), activeDevices(notice.recipient_id, device.id)])
+      if (!current || ['recipient_id', 'type', 'related_type', 'related_id', 'dedupe_key'].some(k => current[k] !== notice[k])) return 'notice_invalid'
+      if (hasReceipt(current, device)) return 'already_accepted'
+      if (!bound || bound.cid !== device.cid || bound.installation_id !== device.installation_id
+        || Date.parse(bound.updated_at) < deviceCutoff()) return 'device_invalid'
+      const { event } = context
+      const ttl = event && event.status !== 'closed' ? Math.min(7200000, Date.parse(event.end_at) - Date.now()) : 7200000
+      if (ttl < 1000) return 'notice_invalid'
+      const content = pushContent(current)
+      const payload = { request_id: requestId, settings: { ttl }, audience: { cid: [bound.cid] },
         push_message: { notification: { ...content, channel_id: 'campus_public', channel_name: '校园信息', channel_level: 3 } },
         push_channel: { android: { ups: { notification: content } } } }
-      let result = await requestJson(`https://restapi.getui.com/v2/${encodeURIComponent(env.GETUI_APP_ID)}/push/single/cid`, {
+      const result = await requestJson(`https://restapi.getui.com/v2/${encodeURIComponent(env.GETUI_APP_ID)}/push/single/cid`, {
         method: 'POST', headers: { token, 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
       })
-      if (result.code === 10001) {
-        pushAuth = null; token = await getPushToken()
-        if (!await deliveryContext(notice)) return false
-        result = await requestJson(`https://restapi.getui.com/v2/${encodeURIComponent(env.GETUI_APP_ID)}/push/single/cid`, {
-          method: 'POST', headers: { token, 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-        })
-      }
+      if (result.code === 10001) { pushAuth = null; continue }
       if (result.code !== 0) throw new Error('push_provider_rejected')
-      const statuses = Object.values(result.data ?? {}).flatMap((x) => typeof x === 'object' && x ? Object.values(x) : [])
-      if (!statuses.some((x) => x === 'successed_online' || x === 'successed_offline')) throw new Error('push_not_accepted')
+      // REST v2 single-CID responses are keyed by task ID, then by the requested CID.
+      const tasks = result.data && typeof result.data === 'object' && !Array.isArray(result.data) ? Object.values(result.data) : []
+      const task = tasks.length === 1 ? tasks[0] : null
+      const status = task && typeof task === 'object' && !Array.isArray(task) && Object.hasOwn(task, bound.cid) ? task[bound.cid] : null
+      if (status !== 'successed_online' && status !== 'successed_offline') throw new Error('push_not_accepted')
+      return 'accepted'
+    }
+    throw new Error('push_provider_rejected')
+  }
+  async function push(job, outcome) {
+    const notice = await unreadNotice(job.target_id)
+    if (!notice || !await deliveryContext(notice)) return 'ineligible'
+    const devices = await activeDevices(notice.recipient_id)
+    if (!devices.length) return 'no_device'
+    const pending = devices.filter(device => !hasReceipt(notice, device))
+    outcome.alreadyAccepted = devices.length - pending.length
+    for (const [index, device] of pending.entries()) {
+      const result = await sendDevice(notice, device)
+      if (result === 'notice_invalid') {
+        outcome.invalidatedDevices += pending.length - index
+        break
+      }
+      if (result === 'device_invalid') { outcome.invalidatedDevices++; continue }
+      if (result === 'already_accepted') { outcome.alreadyAccepted++; continue }
+      // 受理计数独立于后续回执写入或队列结算，均无法证明手机已经显示通知。
+      outcome.providerAccepted++
       await db('campus_push_receipts?on_conflict=notification_id,device_id', {
         notification_id: notice.id, device_id: device.id, provider_result: 'accepted',
       })
     }
-    return true
+    if (outcome.invalidatedDevices) return outcome.providerAccepted ? 'partial' : 'ineligible'
+    return outcome.providerAccepted ? 'accepted' : 'already_accepted'
   }
-  async function process(job) {
+  async function process(job, outcome) {
     try {
       if (job.kind === 'chat-analysis') return await analyzeHall(job)
       if (job.kind === 'analysis') {
@@ -217,10 +257,13 @@ export function createInformationWorker(env, fetcher = fetch) {
           p_analysis: analysis, p_related_report_id: related.reportId, p_related_event_id: related.eventId })
         return saved ? 'analyzed' : 'cancelled'
       }
-      const delivered = await push(job)
-      await db('rpc/campus_finish_information_job', { p_id: job.id, p_token: job.claim_token })
-      return delivered ? 'processed' : 'skipped'
+      if (!outcome) throw new Error('unknown_job')
+      outcome.status = await push(job, outcome)
+      const finished = await db('rpc/campus_finish_information_job', { p_id: job.id, p_token: job.claim_token })
+      if (finished === false) return 'cancelled'
+      return outcome.providerAccepted ? 'processed' : 'skipped'
     } catch (error) {
+      if (outcome) outcome.status = 'failed'
       const codes = new Set(['ai_unconfigured', 'push_unconfigured', 'push_auth_failed', 'push_provider_rejected', 'push_not_accepted', 'invalid_ai_result', 'invalid_ai_input'])
       const code = codes.has(error.message) ? error.message : 'processing_failed'
       await db('rpc/campus_finish_information_job', { p_id: job.id, p_token: job.claim_token, p_error: code }).catch(() => {})
@@ -233,10 +276,13 @@ export function createInformationWorker(env, fetcher = fetch) {
     if (!url.startsWith('https://') || !serviceKey) return response({ error: 'server_unconfigured' }, 503)
     try {
       const jobs = await db('rpc/campus_claim_information_jobs', { p_limit: 2 })
-      const results = await Promise.all(jobs.map(process))
+      // processed 保持旧口径，只计认领任务数。pushOutcomes 与 results 同序，按设备计个推受理。
+      const pushOutcomes = jobs.map(job => job.kind === 'push'
+        ? { status: 'ineligible', providerAccepted: 0, alreadyAccepted: 0, invalidatedDevices: 0 } : null)
+      const results = await Promise.all(jobs.map((job, i) => process(job, pushOutcomes[i])))
       // 下一批继续唤醒，分钟定时任务只补偿网络失败与延迟重试。
       if (jobs.length) await db('rpc/campus_wake_information_worker', { p_force: true }).catch(() => {})
-      return response({ processed: jobs.length, results })
+      return response({ processed: jobs.length, results, pushOutcomes })
     } catch { return response({ error: 'worker_unavailable' }, 503) }
   }
 }

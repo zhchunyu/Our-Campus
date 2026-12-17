@@ -1,16 +1,39 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 vi.mock('./supabaseClient.js', () => ({ requireSupabase: () => { throw new Error('Inject a test client') } }))
 import { hallSubscriptionScope, isHallSubscription, hallNotificationRegion, setHallNotificationSubscription, getHallNotificationMessage, getCurrentHallNotificationDetail } from './hallNotifications.js'
+import { setCampusSubscription } from './notificationSubscriptions.js'
 
 const userId = '11111111-1111-4111-8111-111111111111'
 const messageId = '22222222-2222-4222-8222-222222222222'
 function mockClient(result = { data: null, error: null }) {
-  const query = { insert: vi.fn(), delete: vi.fn(), select: vi.fn(), eq: vi.fn(), is: vi.fn(), maybeSingle: vi.fn() }
+  const query = { insert: vi.fn(), delete: vi.fn(), select: vi.fn(), eq: vi.fn(), is: vi.fn(), maybeSingle: vi.fn(), setHeader: vi.fn().mockReturnThis() }
   for (const fn of ['insert', 'delete', 'select', 'eq', 'is']) query[fn].mockReturnValue(query)
   query.then = (resolve, reject) => Promise.resolve(result).then(resolve, reject)
   query.maybeSingle.mockResolvedValue(result)
-  return { from: vi.fn(() => query), query }
+  const getSession = vi.fn().mockResolvedValue({ data: { session: { user: { id: userId }, access_token: 'actor-token' } } })
+  return { from: vi.fn(() => query), query, auth: { getSession } }
 }
+describe.each([
+  ['hall', (enabled, client) => setHallNotificationSubscription({ userId, regionId: 'sports', enabled }, client)],
+  ['campus', (enabled, client) => setCampusSubscription({ userId, locationId: 'library', kind: 'activity', enabled }, client)],
+])('%s subscription ownership', (_name, setSubscription) => {
+  const switched = { data: { session: { user: { id: 'other' }, access_token: 'other-token' } } }
+  it.each([true, false])('rejects mismatched sessions before a write (enabled=%s)', async enabled => {
+    const client = mockClient()
+    client.auth.getSession.mockResolvedValue(switched)
+    await expect(setSubscription(enabled, client)).rejects.toThrow('账号已变化')
+    expect(client.from).not.toHaveBeenCalled()
+  })
+  it.each([true, false])('pins the original token and suppresses stale success after a switch (enabled=%s)', async enabled => {
+    const client = mockClient()
+    client.from.mockImplementation(() => {
+      client.auth.getSession.mockResolvedValue(switched)
+      return client.query
+    })
+    await expect(setSubscription(enabled, client)).rejects.toThrow('账号已变化')
+    expect(client.query.setHeader).toHaveBeenCalledWith('Authorization', 'Bearer actor-token')
+  })
+})
 describe('explicit hall notification consent', () => {
   it('rejects all and unknown regions instead of creating an all-user scope', () => {
     expect(hallSubscriptionScope('living')).toBe('hall-region:living')

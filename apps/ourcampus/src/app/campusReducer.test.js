@@ -12,13 +12,19 @@ describe('campus reducer', () => {
     const locations = locationRepository.loadAll()
     const persisted = {
       locations: locations.map((location) => location.id === 'library'
-        ? { ...location, mapPosition: { '3d': [999, 4, 999] }, openStatus: 'closed' }
+        ? {
+            ...location, source: 'shared-repo', modelAnchorId: 'ANCHOR_Library',
+            mapPosition: { '2d': [0.5, 300 / 595], '3d': [999, 4, 999] }, openStatus: 'closed',
+          }
         : location),
     }
     const state = createInitialState(locations, demoEvents, persisted)
     const library = state.locations.find((location) => location.id === 'library')
 
-    expect(library.mapPosition['3d']).toEqual([0, 3, -518.4])
+    expect(library.source).toBe('campus-guide')
+    expect(library.modelAnchorId).toBeNull()
+    expect(library.mapPosition).toEqual(locationRepository.loadAll().find((place) => place.id === 'library').mapPosition)
+    expect(library.mapPosition).not.toHaveProperty('3d')
     expect(library.openStatus).toBe('closed')
   })
 
@@ -269,7 +275,7 @@ describe('campus reducer', () => {
     expect(nextState.routePlan.blockedEdgeIds).toContain('road:inner_e_s7:inner_e_s8')
   })
 
-  it('starts in the 3D scene and switches without clearing shared map state', () => {
+  it('keeps the 2D scene and shared map state when a legacy 3D switch is requested', () => {
     const withRoute = campusReducer(initialState, {
       type: 'SET_ROUTE_DESTINATION',
       destinationId: 'library',
@@ -278,18 +284,31 @@ describe('campus reducer', () => {
       type: 'SELECT_LOCATION',
       locationId: 'library',
     })
-    const nextState = campusReducer(withSelection, { type: 'SET_MAP_SCENE', scene: '2d' })
+    const nextState = campusReducer(withSelection, { type: 'SET_MAP_SCENE', scene: '3d' })
 
-    expect(initialState.mapScene).toBe('3d')
+    expect(initialState.mapScene).toBe('2d')
     expect(nextState.mapScene).toBe('2d')
     expect(nextState.selectedId).toBe('library')
     expect(nextState.routePlan).toBe(withSelection.routePlan)
   })
 
   it('normalizes unknown map scenes back to 2D', () => {
-    const nextState = campusReducer(initialState, { type: 'SET_MAP_SCENE', scene: 'satellite' })
+    const nextState = campusReducer({ ...initialState, mapScene: '3d' }, { type: 'SET_MAP_SCENE', scene: 'satellite' })
 
-    expect(nextState.mapScene).toBe('3d')
+    expect(nextState.mapScene).toBe('2d')
+  })
+
+  it('requests a Tencent preview without inventing road segments for a guide-only destination', () => {
+    const nextState = campusReducer(initialState, { type: 'SET_ROUTE_DESTINATION', destinationId: 'jing-garden' })
+
+    expect(nextState.routePlan).toMatchObject({
+      originId: 'east-gate', destinationId: 'jing-garden', mode: 'shortest',
+      status: 'preview', requiresTencentRoute: true,
+      distance: 0, durationMinutes: 0, segments: [], nodeIds: [], points: [],
+    })
+    const accessible = campusReducer(nextState, { type: 'SET_ROUTE_MODE', mode: 'accessible' })
+    expect(accessible.routePlan).toMatchObject({ status: 'unavailable', unavailableReason: 'no-available-path' })
+    expect(accessible.routePlan.requiresTencentRoute).not.toBe(true)
   })
 
   it('updates and resets foundational map settings', () => {

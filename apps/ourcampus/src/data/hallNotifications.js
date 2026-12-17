@@ -1,5 +1,6 @@
 import { CAMPUS_HALL_REGIONS } from './campusHall.js'
 import { requireSupabase } from './supabaseClient.js'
+import { setCampusSubscription } from './notificationSubscriptions.js'
 
 export const HALL_NOTIFICATION_KIND = 'hall-message'
 export const HALL_NOTIFICATION_REGIONS = CAMPUS_HALL_REGIONS.filter((region) => region.id !== 'all')
@@ -18,13 +19,12 @@ export function isHallSubscription(subscription) {
 export async function setHallNotificationSubscription({ userId, regionId, enabled }, client = requireSupabase()) {
   if (!UUID.test(userId ?? '')) throw new Error('请先登录后设置聊天提醒')
   const scope = hallSubscriptionScope(regionId)
-  const table = client.from('campus_subscriptions')
-  const { error } = enabled
-    ? await table.insert({ location_id: scope, kind: HALL_NOTIFICATION_KIND })
-    : await table.delete().eq('user_id', userId).eq('location_id', scope).eq('kind', HALL_NOTIFICATION_KIND)
-  if (enabled && error?.code === '23505') return
-  if (['23514', '42P01', '42703', 'PGRST205'].includes(error?.code)) throw new Error('聊天提醒服务尚未升级，请稍后再试。')
-  if (error) throw error
+  try {
+    await setCampusSubscription({ userId, locationId: scope, kind: HALL_NOTIFICATION_KIND, enabled }, client)
+  } catch (error) {
+    if (['23514', '42P01', '42703', 'PGRST205'].includes(error?.code)) throw new Error('聊天提醒服务尚未升级，请稍后再试。')
+    throw error
+  }
 }
 export function hallNotificationRegion(notice, message) {
   if (!['hall-message', 'hall-reply', 'hall-match'].includes(notice?.type) || notice?.related_type !== 'message'

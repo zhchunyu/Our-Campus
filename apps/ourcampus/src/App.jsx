@@ -12,7 +12,6 @@ import { describeLocationError, getDeviceLocation } from './data/deviceGeolocati
 import { wgs84ToGcj02 } from './data/tencentCampusGeo.js'
 import { cloudLostFoundPost, createFacilityContribution, createLostFoundPost, lostFoundReportDetails, loadCommunityState, LOCAL_AUTHOR_ID, MAX_LOCAL_POSTS, reviewFacilityContribution, saveCommunityState, updateLostFoundStatus } from './data/campusCommunity.js'
 import { informationDraftForUser, setReportStatus, submitCampusReport } from './data/campusInformation.js'
-import { disablePushDevice } from './data/campusPush.js'
 import { useCampusInformation } from './features/notifications/useCampusInformation.js'
 import { useCampusPush } from './features/notifications/useCampusPush.js'
 import { NotificationCenter } from './features/notifications/NotificationCenter.jsx'
@@ -95,7 +94,7 @@ function App() {
   const handleToggleFavorite = (locationId) => {
     const enabled = !state.favoriteLocationIds.includes(locationId)
     dispatch({ type: 'TOGGLE_FAVORITE_LOCATION', locationId })
-    if (notificationPreferences.status === 'ready') notificationPreferences.setFavorite(locationId, enabled).catch(() => {})
+    if (notificationPreferences.favoritesReady) notificationPreferences.setFavorite(locationId, enabled).catch(() => {})
   }
   const [activeTab, setActiveTab] = useState('canvas')
   const [mapVisited, setMapVisited] = useState(false)
@@ -122,6 +121,7 @@ function App() {
   const [informationTab, setInformationTab] = useState('messages')
   const [informationReportTarget, setInformationReportTarget] = useState(null)
   const [noticeId, setNoticeId] = useState(null)
+  const [noticeOpenSeq, setNoticeOpenSeq] = useState(0)
   const openInformation = useCallback((seed = null, tab = 'messages', reportId = null) => { setInformationReportTarget(reportId ? { ownerId: auth.user?.id ?? null, id: reportId } : null); setMemberTarget(null); setInformationSeed(seed ? { userId: auth.user?.id ?? null, draft: seed } : null); setInformationTab(seed ? 'publish' : tab); setNoticeId(null); setInformationOpen(true) }, [auth.user?.id])
   const closeInformation = useCallback(() => { setInformationOpen(false); setNoticeId(null); setInformationSeed(null) }, [])
   const openChatFromNotice = useCallback((regionId, messageId = null, source = null) => {
@@ -132,8 +132,12 @@ function App() {
     setHallSection('chat'); setHallFullscreen(true); setActiveTab('hall')
     dispatch({ type: 'CLEAR_SELECTED_LOCATION' })
   }, [closeInformation, auth.user?.id, activeTab, state.selectedId, serviceSection, hallSection, hallFullscreen, myPublicationsOpen, informationTab, noticeId])
-  const openNotice = useCallback((id) => { setMemberTarget(null); setInformationSeed(null); setInformationTab('messages'); setNoticeId(id); setInformationOpen(true) }, [])
-  const push = useCampusPush(auth.user?.id, openNotice)
+  const openNotice = useCallback((id) => {
+    setMemberTarget(null); setInformationSeed(null); setInformationTab('messages')
+    // A later tap on the same notice must reopen it after returning to the list.
+    setNoticeId(id); setNoticeOpenSeq(previous => previous + 1); setInformationOpen(true)
+  }, [])
+  const push = useCampusPush(auth.user?.id, openNotice, auth.status === 'ready')
   const communityPosts = useMemo(() => {
     const cloud = information.reports.map((report) => cloudLostFoundPost(report, storedState.locations, communityState.posts)).filter(Boolean)
     return [...cloud, ...communityState.posts.filter((p) => !p.cloudReportId)]
@@ -599,7 +603,7 @@ function App() {
             onOpenReview={() => openInformation(null, 'review')}
             onOpenRestaurantManagement={() => handleOpenHall('restaurants')}
             onOpenLocationManagement={() => { setServiceSection('places'); setActiveTab('explore') }}
-            onBeforeLogout={disablePushDevice}
+            onBeforeLogout={push.disable}
             role={state.role}
             settings={state.settings}
             locations={state.locations}
@@ -693,14 +697,14 @@ function App() {
       {myPublicationsOpen && <MyPublicationsPage key={`${auth.user?.id ?? 'guest'}:${myPublicationsFilter}`} initialFilter={myPublicationsFilter} userId={auth.user?.id} reports={information.reports} posts={communityPosts} feedbacks={state.placeFeedback} locations={state.locations} refreshToken={myPublicationsRefresh} covered={informationOpen || Boolean(reviewLocation)} onClose={closeMyPublications} onRefresh={information.refresh} onOpenCloudReports={(id) => openInformation(null, 'reports', id)} onOpenMyLostFound={() => { closeMyPublications(); handleOpenHall('lost-found', true) }} onOpenReview={(restaurantId, windowId) => { setReviewWindowId(windowId); setReviewLocationId(restaurantId) }} onOpenFeedback={() => { closeMyPublications(); setServiceSection('repair'); setActiveTab('explore') }} onSelectLocation={(id) => { closeMyPublications(); handleExploreLocation(id) }} />}
       {visibleMemberTarget && !loginMode && <MemberProfilePage key={`${visibleMemberTarget.viewerId}:${visibleMemberTarget.userId}`} userId={visibleMemberTarget.userId} viewerId={visibleMemberTarget.viewerId} onClose={closeMemberProfile} />}
       <CampusNoticeBanner userId={auth.user?.id} information={information} covered={informationOpen || Boolean(loginMode) || auvOpen || Boolean(visibleMemberTarget)} onOpen={openNotice} />
-      {informationOpen && <NotificationCenter initialReportId={informationReportTarget?.ownerId === (auth.user?.id ?? null) ? informationReportTarget?.id : null} onOpenChat={openChatFromNotice} key={`${auth.user?.id ?? 'guest'}:${informationTab}`} auth={auth} information={information} push={push} preferences={notificationPreferences} favoriteIds={state.favoriteLocationIds} locations={state.locations} initialTab={informationTab} initialDraft={informationDraftForUser(informationSeed, auth.user?.id)} noticeId={noticeId} onClose={closeInformation} onOpenLogin={() => { setInformationOpen(false); openLogin() }} onSelectLocation={(id) => { closeInformation(); closeMyPublications(); handleExploreLocation(id) }} onPlanRouteToLocation={(id) => { closeInformation(); closeMyPublications(); handlePlanRouteToLocation(id) }} />}
+      {informationOpen && <NotificationCenter initialReportId={informationReportTarget?.ownerId === (auth.user?.id ?? null) ? informationReportTarget?.id : null} onOpenChat={openChatFromNotice} key={`${auth.user?.id ?? 'guest'}:${informationTab}`} auth={auth} information={information} push={push} preferences={notificationPreferences} favoriteIds={state.favoriteLocationIds} locations={state.locations} initialTab={informationTab} initialDraft={informationDraftForUser(informationSeed, auth.user?.id)} noticeId={noticeId} noticeOpenSeq={noticeOpenSeq} onClose={closeInformation} onOpenLogin={() => { setInformationOpen(false); openLogin() }} onSelectLocation={(id) => { closeInformation(); closeMyPublications(); handleExploreLocation(id) }} onPlanRouteToLocation={(id) => { closeInformation(); closeMyPublications(); handlePlanRouteToLocation(id) }} />}
       {reviewLocation && <RestaurantReviewsPage onPlanRouteToLocation={(id, windowId) => { handlePlanRouteToLocation(id); if (windowId && mapReturnRef.current) mapReturnRef.current.reviewWindowId = windowId }} onOpenMemberProfile={openMemberProfile} key={`${reviewLocation.id}:${auth.user?.id ?? 'guest'}:${reviewWindowId ?? ''}`} restaurant={reviewLocation} initialWindowId={reviewWindowId} authorName={auth.profile?.nickname ?? '我'} role={auth.role} userId={auth.user?.id} onOpenLogin={(windowId) => { if (typeof windowId === 'string') setReviewWindowId(windowId); openLogin() }} onClose={closeRestaurantReviews} />}
       {timetableOpen && <TimetablePage key={auth.user?.id ?? 'guest'} userId={auth.user?.id} locations={state.locations} onSelectLocation={(id) => { handleExploreLocation(id); setTimetableOpen(false) }} onClose={closeTimetable} onAskAi={(prompt) => { setTimetableOpen(false); setAuvSeed({ userId: auth.user?.id ?? null, prompt, source: 'timetable' }); setAuvOpen(true) }} />}
       {auvOpen && <AuvAssistantPage initialPurpose={auvSeed?.userId === (auth.user?.id ?? null) ? auvSeed?.source ?? '' : ''} initialDraft={auvSeed?.userId === (auth.user?.id ?? null) ? auvSeed?.prompt ?? '' : ''} auth={auth} locations={state.locations} initialLocationId={state.selectedId ?? ''} getContext={() => buildAuvContext({
         locations: state.locations,
         manualLocationId: aiLocation.current.ownerId === (auth.user?.id ?? null) && aiLocation.current.locationId === state.currentLocationId ? state.currentLocationId : null,
         routePlan: state.routePlan,
-        favoriteIds: notificationPreferences.status === 'ready' ? notificationPreferences.value.favorite_location_ids : undefined,
+        favoriteIds: notificationPreferences.favoritesReady ? notificationPreferences.value.favorite_location_ids : undefined,
         timetable: auth.user?.id ? loadTimetable(auth.user.id) : null,
       })} onClose={closeAuv} onOpenLogin={() => { setAuvOpen(false); openLogin() }} onSelectLocation={(id) => { setAuvOpen(false); handleExploreLocation(id) }} onPlanRouteToLocation={(id) => { setAuvOpen(false); handlePlanRouteToLocation(id) }} />}
     </div>

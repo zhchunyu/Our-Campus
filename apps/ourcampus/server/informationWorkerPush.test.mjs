@@ -5,15 +5,34 @@ import { createInformationWorker } from '../supabase/functions/_shared/campus-in
 const noticeId = '11111111-1111-4111-8111-111111111111'
 const messageId = '22222222-2222-4222-8222-222222222222'
 const notification = { id: noticeId, recipient_id: 'recipient-a', type: 'hall-message', related_type: 'message', related_id: messageId, dedupe_key: `hall-message:${messageId}`, read_at: null, title: '社区新消息', body: '不应直接放进系统通知的聊天正文', context: {} }
-function fixture({ contexts = [{ deliverable: true, region_id: 'living', message_id: messageId }], notice = notification, rpcError = false, event = null, reports = [], subscriptions = [], rejectFirstPush = false, devices = [{ id: 'device-a', cid: 'cid-a' }] } = {}) {
+const defaultDevice = {
+  id: 'device-a', cid: 'cid-a', installation_id: 'install-a', user_id: notification.recipient_id,
+  provider: 'getui', enabled: true, updated_at: new Date().toISOString(),
+}
+function fixture({
+  contexts = [{ deliverable: true, region_id: 'living', message_id: messageId }],
+  notice = notification, rpcError = false, event = null, reports = [], subscriptions = [],
+  rejectFirstPush = false, devices = [defaultDevice], accepted = [],
+  // State transitions on the first send check, and again after token expiry.
+  beforeSend = [], providerResults = [], finishResult = true, receiptWriteFails = false,
+  otherJobs = [],
+} = {}) {
   const calls = []
+  let noticeIndex = 0
+  let deviceIndex = 0
   let contextIndex = 0
   let sendCount = 0
   const env = { SUPABASE_URL: 'https://campus.example', SUPABASE_SERVICE_ROLE_KEY: 'service-test-only', CAMPUS_WORKER_TOKEN: 'test-worker-token-at-least-32-characters', GETUI_APP_ID: 'push-test-app', GETUI_APP_KEY: 'push-test-key', GETUI_MASTER_SECRET: 'push-test-secret' }
   const fetcher = async (url, options = {}) => {
     calls.push({ url, options })
-    if (url.endsWith('/rpc/campus_claim_information_jobs')) return Response.json([{ id: 'push-job', kind: 'push', target_id: noticeId, claim_token: 'test-lease' }])
-    if (url.includes('/notifications?id=')) return Response.json(notice ? [notice] : [])
+    if (url.endsWith('/rpc/campus_claim_information_jobs')) return Response.json([...otherJobs, { id: 'push-job', kind: 'push', target_id: noticeId, claim_token: 'test-lease' }])
+    if (url.endsWith('/rpc/campus_finish_information_job')) return Response.json(finishResult)
+    if (url.includes('/notifications?id=')) {
+      const state = beforeSend[noticeIndex++ - 1] ?? {}
+      const row = Object.hasOwn(state, 'notice') ? state.notice : notice
+      const receipts = (state.accepted ?? accepted).map(device_id => ({ device_id }))
+      return Response.json(row ? [{ ...row, campus_push_receipts: receipts }] : [])
+    }
     if (url.endsWith('/rpc/campus_hall_push_context')) {
       assert.deepEqual(JSON.parse(options.body), { p_notification_id: noticeId })
       if (rpcError) return Response.json({ error: 'not available' }, { status: 503 })
@@ -25,11 +44,20 @@ function fixture({ contexts = [{ deliverable: true, region_id: 'living', message
     if (url.includes('/campus_push_devices?')) {
       assert.ok(url.includes('user_id=eq.recipient-a'))
       assert.ok(url.includes('enabled=eq.true'))
-      return Response.json(devices)
+      const current = beforeSend[deviceIndex++ - 1]?.devices ?? devices
+      const id = new URL(url).searchParams.get('id')
+      return Response.json(current.map(d => ({ ...defaultDevice, ...d })).filter(d => !id || id === 'eq.' + d.id))
     }
-    if (url.includes('/campus_push_receipts?')) return options.method === 'POST' ? Response.json(null) : Response.json([])
+    if (url.includes('/campus_push_receipts?')) {
+      assert.equal(options.method, 'POST')
+      return Response.json(null, { status: receiptWriteFails ? 503 : 200 })
+    }
     if (url.endsWith('/auth')) return Response.json({ code: 0, data: { token: 'provider-test-token', expire_time: Date.now() + 3600000 } })
-    if (url.endsWith('/push/single/cid')) return Response.json(rejectFirstPush && sendCount++ === 0 ? { code: 10001 } : { code: 0, data: { task: { cid: 'successed_online' } } })
+    if (url.endsWith('/push/single/cid')) {
+      const i = sendCount++
+      if (rejectFirstPush && i === 0) return Response.json({ code: 10001 })
+      return Response.json(providerResults[i] ?? { code: 0, data: { task: { [JSON.parse(options.body).audience.cid[0]]: 'successed_online' } } })
+    }
     return Response.json(null)
   }
   const run = () => createInformationWorker(env, fetcher)(new Request('https://worker.example', { method: 'POST', headers: { 'x-campus-worker-token': env.CAMPUS_WORKER_TOKEN } }))
@@ -92,7 +120,7 @@ for (const [reason, event, notice] of [
   ['inactive', { ...activeEvent, status: 'draft' }, eventNotice],
   ['expired', { ...activeEvent, end_at: '2020-01-01T00:00:00Z' }, eventNotice],
   ['stale-revision', activeEvent, { ...eventNotice, dedupe_key: `information-event:${eventId}:1` }],
-  ['unsubscribed', { ...activeEvent, information_scope: 'subscribed' }, eventNotice],
+  ['unsubscribed', { ...activeEvent, information_scope: 'subscribers' }, eventNotice],
 ]) {
   test(`existing event delivery guard still denies ${reason} notifications`, async () => {
     const mock = fixture({ notice, event })
@@ -101,6 +129,27 @@ for (const [reason, event, notice] of [
     assert.equal(mock.providerCalls().length, 0)
   })
 }
+
+for (const [reason, override] of [
+  ['unknown scope', { information_scope: null }],
+  ['invalid revision', { information_revision: 0 }],
+  ['non-integer revision', { information_revision: '2' }],
+]) {
+  test('even a matching subscription cannot override ' + reason, async () => {
+    const event = { ...activeEvent, ...override }
+    const notice = { ...eventNotice, dedupe_key: 'information-event:' + eventId + ':' + event.information_revision }
+    const mock = fixture({ notice, event, subscriptions: [{ location_id: 'library', kind: '' }] })
+    assert.deepEqual((await (await mock.run()).json()).results, ['skipped'])
+    assert.equal(mock.providerCalls().length, 0)
+  })
+}
+
+test('a valid subscription and matching revision allow a scoped notification', async () => {
+  const event = { ...activeEvent, information_scope: 'subscribers' }
+  const mock = fixture({ notice: eventNotice, event, subscriptions: [{ location_id: 'library', kind: '' }] })
+  assert.deepEqual((await (await mock.run()).json()).results, ['processed'])
+  assert.equal(mock.sends().length, 1)
+})
 
 test('valid public event notification retains its recipient filter and remaining-time TTL', async () => {
   const mock = fixture({ notice: eventNotice, event: activeEvent })
@@ -136,4 +185,150 @@ test('hall authorization is checked again after provider authentication expires 
   assert.equal(mock.sends().length, 1)
   assert.equal(mock.calls.filter(({ url }) => url.endsWith('/auth')).length, 2)
   assert.ok(!mock.calls.some(({ url, options }) => url.includes('/campus_push_receipts?') && options.method === 'POST'))
+})
+
+const outcome = (status, providerAccepted = 0, alreadyAccepted = 0, invalidatedDevices = 0) =>
+  ({ status, providerAccepted, alreadyAccepted, invalidatedDevices })
+
+for (const [status, config, previous] of [
+  ['no_device', { devices: [] }, 0],
+  ['already_accepted', { accepted: [defaultDevice.id] }, 1],
+  ['ineligible', { notice: null }, 0],
+  ['ineligible', { notice: { ...notification, context: { delivery: 'in-app' } } }, 0],
+]) {
+  const label = config.notice?.context?.delivery ?? status
+  test('worker distinguishes ' + label + ' without authenticating to Getui', async () => {
+    const mock = fixture(config)
+    const result = await (await mock.run()).json()
+    assert.deepEqual(result, { processed: 1, results: ['skipped'], pushOutcomes: [outcome(status, 0, previous)] })
+    assert.equal(mock.providerCalls().length, 0)
+    const finish = mock.calls.find(({ url }) => url.endsWith('/rpc/campus_finish_information_job'))
+    assert.equal(JSON.parse(finish.options.body).p_error, undefined)
+  })
+}
+
+for (const [reason, fields] of [
+  ['account reassignment', { user_id: 'recipient-b' }],
+  ['rotated CID', { cid: 'cid-replaced' }],
+  ['new installation', { installation_id: 'another-installation' }],
+  ['disabled', { enabled: false }],
+  ['expired', { updated_at: '2020-01-01T00:00:00Z' }],
+  ['malformed last update', { updated_at: null }],
+  ['provider mismatch', { provider: 'other' }],
+]) {
+  test('the final device check blocks ' + reason, async () => {
+    const mock = fixture({ beforeSend: [{ devices: [fields] }] })
+    const result = await (await mock.run()).json()
+    assert.deepEqual(result.pushOutcomes, [outcome('ineligible', 0, 0, 1)])
+    assert.equal(mock.sends().length, 0)
+    assert.ok(!mock.calls.some(({ url }) => url.includes(defaultDevice.cid)))
+  })
+}
+
+for (const [reason, notice] of [
+  ['read', { ...notification, read_at: new Date().toISOString() }],
+  ['withdrawn', null],
+  ['retargeted', { ...notification, recipient_id: 'recipient-b' }],
+  ['moved to inbox only', { ...notification, context: { delivery: 'in-app' } }],
+  ['revised', { ...notification, dedupe_key: 'different' }],
+]) {
+  test('the final notification check blocks a notice that was ' + reason, async () => {
+    const mock = fixture({ beforeSend: [{ notice }] })
+    const result = await (await mock.run()).json()
+    assert.deepEqual(result.results, ['skipped'])
+    assert.equal(result.pushOutcomes[0].status, 'ineligible')
+    assert.equal(mock.sends().length, 0)
+  })
+}
+
+for (const [reason, change, expected] of [
+  ['changed binding', { devices: [{ user_id: 'recipient-b' }] }, outcome('ineligible', 0, 0, 1)],
+  ['read notice', { notice: { ...notification, read_at: new Date().toISOString() } }, outcome('ineligible', 0, 0, 1)],
+  ['existing receipt', { accepted: [defaultDevice.id] }, outcome('already_accepted', 0, 1)],
+]) {
+  test('token refresh revalidates ' + reason + ' before a second attempt', async () => {
+    const mock = fixture({ rejectFirstPush: true, beforeSend: [{}, change] })
+    const result = await (await mock.run()).json()
+    assert.deepEqual(result.pushOutcomes, [expected])
+    assert.equal(mock.sends().length, 1)
+    assert.equal(mock.calls.filter(({ url }) => url.endsWith('/auth')).length, 2)
+    assert.ok(!mock.calls.some(({ url, options }) => url.includes('/campus_push_receipts?') && options.method === 'POST'))
+  })
+}
+
+test('a valid retry preserves the request ID and counts one provider acceptance only', async () => {
+  const mock = fixture({ rejectFirstPush: true, providerResults: [null, { code: 0, data: { task: { [defaultDevice.cid]: 'successed_offline' } } }] })
+  const result = await (await mock.run()).json()
+  assert.deepEqual(result, { processed: 1, results: ['processed'], pushOutcomes: [outcome('accepted', 1)] })
+  const [first, second] = mock.sends().map(({ options }) => JSON.parse(options.body))
+  assert.equal(first.request_id, second.request_id)
+  assert.ok(!JSON.stringify(result).includes(defaultDevice.cid))
+  assert.ok(mock.calls.filter(({ url }) => url.includes('/notifications?id=')).every(({ url }) => url.includes('campus_push_receipts(device_id)')))
+})
+
+for (const [reason, data] of [
+  ['another device', { task: { 'cid-b': 'successed_online' } }],
+  ['another success alongside our failure', { task: { 'cid-b': 'successed_online', 'cid-a': 'failed' } }],
+  ['conflicting tasks', { one: { 'cid-a': 'successed_online' }, two: { 'cid-a': 'failed' } }],
+  ['inactive target', { task: { 'cid-a': 'successed_ignore' } }],
+  ['missing result', null],
+]) {
+  test('single push rejects ' + reason + ' without a receipt', async () => {
+    const mock = fixture({ providerResults: [{ code: 0, data }] })
+    const result = await (await mock.run()).json()
+    assert.deepEqual(result.results, ['push_not_accepted'])
+    assert.deepEqual(result.pushOutcomes, [outcome('failed', 0)])
+    assert.ok(!mock.calls.some(({ url }) => url.includes('/campus_push_receipts?')))
+  })
+}
+
+test('batch skips accepted devices and continues past a revoked binding', async () => {
+  const devices = [defaultDevice, { id: 'device-b', cid: 'cid-b' }, { id: 'device-c', cid: 'cid-c' }]
+  const mock = fixture({ devices, accepted: [defaultDevice.id], beforeSend: [{ devices: [] }] })
+  const result = await (await mock.run()).json()
+  assert.deepEqual(result.pushOutcomes, [outcome('partial', 1, 1, 1)])
+  assert.deepEqual(mock.sends().map(({ options }) => JSON.parse(options.body).audience.cid), [['cid-c']])
+  assert.equal(mock.calls.filter(({ url }) => url.includes('/campus_push_devices?')).length, 3)
+})
+
+test('a later provider error preserves earlier acceptance without marking the whole job successful', async () => {
+  const devices = [defaultDevice, { id: 'device-b', cid: 'cid-b' }]
+  const mock = fixture({ devices, providerResults: [null, { code: 0, data: { task: { 'cid-b': 'failed' } } }] })
+  const result = await (await mock.run()).json()
+  assert.deepEqual(result.results, ['push_not_accepted'])
+  assert.deepEqual(result.pushOutcomes, [outcome('failed', 1)])
+  const finish = mock.calls.find(({ url }) => url.endsWith('/rpc/campus_finish_information_job'))
+  assert.equal(JSON.parse(finish.options.body).p_error, 'push_not_accepted')
+  assert.equal(mock.calls.filter(({ url, options }) => url.includes('/campus_push_receipts?') && options.method === 'POST').length, 1)
+})
+
+test('mixed batch reports claimed jobs separately from device acceptances and preserves order', async () => {
+  const mock = fixture({
+    otherJobs: [{ id: 'analysis-job', kind: 'analysis', target_id: 'retired', claim_token: 'other-lease' }],
+    devices: [defaultDevice, { id: 'device-b', cid: 'cid-b', installation_id: 'install-b' }],
+  })
+  const result = await (await mock.run()).json()
+  assert.deepEqual(result, { processed: 2, results: ['skipped', 'processed'], pushOutcomes: [null, outcome('accepted', 2)] })
+  assert.equal(mock.sends().length, 2)
+})
+
+test('receipt write failure keeps the provider count and marks the job for retry', async () => {
+  const mock = fixture({ receiptWriteFails: true })
+  const result = await (await mock.run()).json()
+  assert.deepEqual(result, { processed: 1, results: ['processing_failed'], pushOutcomes: [outcome('failed', 1)] })
+  const finish = mock.calls.find(({ url }) => url.endsWith('/rpc/campus_finish_information_job'))
+  assert.equal(JSON.parse(finish.options.body).p_error, 'processing_failed')
+})
+
+test('lost lease during settlement does not erase an earlier provider acceptance', async () => {
+  const mock = fixture({ finishResult: false })
+  const result = await (await mock.run()).json()
+  assert.deepEqual(result, { processed: 1, results: ['cancelled'], pushOutcomes: [outcome('accepted', 1)] })
+})
+
+test('a nearly expired event is never assigned a TTL beyond the event deadline', async () => {
+  const mock = fixture({ notice: eventNotice, event: { ...activeEvent, end_at: new Date(Date.now() + 900).toISOString() } })
+  const result = await (await mock.run()).json()
+  assert.equal(mock.sends().length, 0)
+  assert.equal(result.pushOutcomes[0].status, 'ineligible')
 })
