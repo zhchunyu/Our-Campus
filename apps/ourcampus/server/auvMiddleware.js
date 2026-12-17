@@ -1,3 +1,4 @@
+import { REQUEST_BYTES } from '../supabase/functions/_shared/auv-request.js'
 import { createAuvHandler } from '../supabase/functions/_shared/auv.js'
 
 export function createAuvMiddleware(env) {
@@ -9,7 +10,7 @@ export function createAuvMiddleware(env) {
     try {
       for await (const chunk of req) {
         size += chunk.length
-        if (size > 16_000) { res.writeHead(413, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: { message: '请求过长，请缩短内容。' } })); return }
+        if (size > REQUEST_BYTES) { res.writeHead(413, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: { message: '请求过长，请缩短内容。' } })); return }
         chunks.push(chunk)
       }
       const controller = new AbortController()

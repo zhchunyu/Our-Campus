@@ -26,7 +26,7 @@ test('AUV 每次查当前账号发布、实时活动及偏好，忽略客户端�
   const fetcher = async (url, options = {}) => {
     calls.push({ url, options })
     if (url.endsWith('/auth/v1/user')) return Response.json({ id: 'user-a' })
-    if (url.includes('/campus_notification_preferences?')) return Response.json([{ favorite_location_ids: ['library'], interest_keywords: ['阅读'] }])
+    if (url.includes('/campus_user_preferences?')) return Response.json([{ user_id: 'user-a', favorite_ids: ['library'], favorite_routes: [] }])
     if (url.includes('/campus_reports?')) return Response.json(url.includes('author_id=eq.') ? [lost] : [found])
     if (url.includes('/campus_events?')) return Response.json([{ id: 'event', title: '图书馆阅读活动', location_id: 'library', start_at: now, end_at: new Date(Date.now() + 86400000).toISOString() }])
     if (url.includes('/rest/v1/')) return Response.json([])
@@ -35,10 +35,12 @@ test('AUV 每次查当前账号发布、实时活动及偏好，忽略客户端�
   const response = await createAuvHandler(env, fetcher)(new Request('https://gateway.example', { method: 'POST', headers: { authorization: 'Bearer test-user-token' }, body: JSON.stringify({ text: '有什么与我相关的校园信息', mode: 'chat', userId: 'victim-user' }) }))
   assert.equal(response.status, 200)
   const result = await response.json()
-  assert.equal(result.personal_context_available, true)
+  assert.equal(result.context_status.sources.preferences.read_ok, true)
+  assert.equal(result.context_status.sources.reports.read_ok, true)
+  assert.ok(calls.some(c => c.url.includes('campus_user_preferences?') && c.url.includes('user_id=eq.user-a')))
   const modelPayload = JSON.parse(calls.find((c) => c.url.includes('model.example')).options.body)
   const content = modelPayload.messages[1].content
-  assert.ok(content.includes('图书馆阅读活动') && content.includes('favorite_location_ids') && content.includes('白色耳机'))
+  assert.ok(content.includes('图书馆阅读活动') && JSON.parse(content).personal_context.favoriteIds.includes('library') && content.includes('白色耳机'))
   assert.ok(!content.includes('13900001111') && !content.includes('private-contact') && !content.includes('private-other-user'))
   assert.ok(calls.some((c) => c.url.includes('author_id=eq.user-a')))
   assert.ok(calls.every((c) => !c.url.includes('victim-user')))

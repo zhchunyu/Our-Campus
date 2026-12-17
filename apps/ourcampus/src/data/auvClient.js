@@ -1,3 +1,4 @@
+import { auvRequestBody } from '../../supabase/functions/_shared/auv-request.js'
 import { normalizeSupabaseUrl, requireSupabase } from './supabaseClient.js'
 
 function gatewayUrl() {
@@ -24,13 +25,13 @@ export async function requestAuv({ text, mode, locationId, history, context, exp
     return session
   }
   const initialSession = sameActor(data.session)
+  const body = JSON.stringify(auvRequestBody({ text, mode, locationId, history, context }))
   const controller = new AbortController()
   const abort = () => controller.abort()
   signal?.addEventListener('abort', abort, { once: true })
   if (signal?.aborted) abort()
   const timer = setTimeout(abort, 65000)
   const active = () => { if (controller.signal.aborted) throw new DOMException('请求已取消', 'AbortError') }
-  const body = JSON.stringify({ text, mode, locationId: locationId || null, history, context })
   const post = (session) => {
     active()
     return fetch(gatewayUrl(), {
@@ -62,6 +63,11 @@ export async function requestAuv({ text, mode, locationId, history, context, exp
     try { result = await response.json() } catch { throw new Error('AI 网关尚未就绪，请联系管理员检查部署。') }
     if (!response.ok) throw new Error(result.error?.message || (response.status === 401 ? '登录已失效，请重新登录。' : response.status === 404 ? 'AI 网关尚未部署，请联系管理员。' : 'AI 请求失败，请稍后重试。'))
     if (typeof result.text !== 'string' || !result.text.trim()) throw new Error('AI 返回内容为空，请重试。')
+    active()
+    const current = await auth.getSession()
+    active()
+    if (current.error) throw new Error('登录已失效，请重新登录。')
+    sameActor(current.data?.session)
     return result
   } catch (failure) {
     if (signal?.aborted) throw failure

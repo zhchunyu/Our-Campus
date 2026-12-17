@@ -94,3 +94,12 @@ it('builds example prompts from current place names by stable id in both modes',
   expect(promptTexts()).toContain('当前餐厅名称现在排队很久')
   expect(promptTexts().join('')).not.toContain('禾香')
 })
+
+it('uses the current catalog label when an older event reply contains an outdated place name', async () => {
+  const event = { type: 'service', building_id: 'library', building_name: '旧馆名' }
+  mocks.requestAuv.mockResolvedValue({ kind: 'event', text: '事件分析草稿', generated_by: 'auv', locations: [], event })
+  render()
+  await send('图书馆施工')
+  const location = elements(hooks.result, 'span').find(node => node.props.children?.[0] === '地点：')
+  expect(location.props.children[1]).toBe('图书馆')
+})

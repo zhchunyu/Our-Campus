@@ -38,7 +38,7 @@ test('别名、相邻公寓编号、歧义和手动选点不发生误定位', ()
   assert.equal(validateExtractedEvent(JSON.stringify(sample), '谷园和教工餐厅都排队').location_status, 'ambiguous')
   assert.equal(validateExtractedEvent(JSON.stringify(sample), '谷园排队', 'employee-canteen').building_id, 'employee-canteen')
   assert.equal(validateExtractedEvent(JSON.stringify(sample), '西车间二号停电了').building_id, 'workshop-west-2')
-  assert.equal(validateExtractedEvent(JSON.stringify(sample), '车间停电了').location_status, 'ambiguous')
+  assert.equal(validateExtractedEvent(JSON.stringify(sample), '车间停电了').location_status, 'missing')
 })
 
 test('格式容错接受 JSON 代码块，错误输出产生受控失败', () => {
@@ -71,8 +71,10 @@ test('提取按队友约定拼接提示词，模型密钥仅进入上游请求�
 test('校园建议查有效且非演示事件，包含未来活动，并明确标注取数失败', async () => {
   const mock = fixture({ output: '暂无开放时间，请查看官网。' })
   const result = await (await createAuvHandler(env, mock.fetcher)(request({ mode: 'chat', text: '图书馆几点开门' }))).json()
-  assert.equal(result.generated_by, 'auv')
-  assert.ok(mock.calls.some(({ url }) => url.includes('is_demo=eq.false') && url.includes('end_at=gt.') && !url.includes('start_at=lte.')))
+  assert.equal(result.generated_by, 'knowledge_rule')
+  assert.match(result.text, /无法确认/)
+  assert.ok(!mock.calls.some(({ url }) => url.includes('model.example')))
+  assert.ok(mock.calls.some(({ url }) => url.includes('is_demo=eq.false') && url.includes('end_at=gt.') && url.includes('start_at=gt.')))
   assert.equal(result.locations[0].id, 'library')
   const offline = async (url, options) => url.includes('/rest/v1/') ? new Response('missing', { status: 404 }) : mock.fetcher(url, options)
   const unavailable = await (await createAuvHandler(env, offline)(request({ mode: 'chat', text: '图书馆' }))).json()
