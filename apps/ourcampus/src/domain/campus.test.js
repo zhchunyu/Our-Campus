@@ -21,11 +21,15 @@ describe('campus domain helpers', () => {
   })
 
   it('filters by category', () => {
-    expect(filterLocations(locations, '', 'dining').map((location) => location.id)).toEqual(['canteen', 'commercial-street'])
+    expect(filterLocations(locations, '', 'dining').map((location) => location.id)).toEqual([
+      'canteen', 'employee-canteen', 'yixinyuan-canteen', 'dining-center', 'bitaoyuan-canteen',
+    ])
   })
 
   it('returns every location with empty filters', () => {
-    expect(filterLocations(locations, '', 'all')).toHaveLength(30)
+    const result = filterLocations(locations, '', 'all')
+    expect(result).toHaveLength(73)
+    expect(result).toEqual(locations)
   })
 
   it('only managers can manage campus status', () => {
@@ -35,10 +39,14 @@ describe('campus domain helpers', () => {
   })
 
   it('filters active hotspots by location and type', () => {
-    const result = filterHotspots(demoEvents, { locationId: 'library', type: 'activity' })
+    const result = filterHotspots([
+      ...demoEvents,
+      { id: 'library-crowd', locationId: 'library', type: 'crowd', status: 'active' },
+      { id: 'library-closed', locationId: 'library', type: 'activity', status: 'closed' },
+    ], { locationId: 'library', type: 'activity', status: 'active' })
 
     expect(result).toHaveLength(1)
-    expect(result[0].title).toBe('计算机学院讲座')
+    expect(result[0]).toMatchObject({ id: 'event-library-lecture', title: '图书馆阅读活动', locationId: 'library', type: 'activity' })
   })
 
   it('only managers can publish hotspots', () => {

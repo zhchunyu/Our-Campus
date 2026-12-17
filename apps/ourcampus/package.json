@@ -13,6 +13,9 @@
     "android:apk": "npm run android:sync && cd android && gradlew.bat assembleDebug",
     "android:share": "node scripts/serve-android-apk.mjs",
     "test": "vitest run",
+    "test:node": "node --test server/*.test.mjs scripts/interest-pilot/*.test.mjs",
+    "test:snapshot": "node --test supabase/deployed/2026-11-10/backend-tests/*.node.mjs",
+    "test:all": "npm test && npm run test:node && npm run test:snapshot && node scripts/interest-pilot/replay.mjs",
     "android:release": "npm run android:sync && cd android && gradlew.bat assembleRelease"
   },
   "dependencies": {
