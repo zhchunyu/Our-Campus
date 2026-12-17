@@ -65,16 +65,20 @@ export function useCampusPush(userId, onOpenNotice, authReady) {
   }, [syncDevice])
   useEffect(() => {
     let alive = true; let deviceListener; let clickListener
-    const readPending = async () => {
-      const pending = await CampusPush.consumePendingNotice()
-      if (alive && pending.id) openRef.current(pending.id)
+    // Android stores a pending ID and emits a retained event for the same tap.
+    // Treat the event as a wake-up only, so resume cannot replay that tap.
+    const readPending = () => {
+      if (!alive) return
+      return CampusPush.consumePendingNotice().then(({ id }) => {
+        if (alive && id) openRef.current(id)
+      }).catch(() => {})
     }
     if (isAndroidPush()) {
       CampusPush.addListener('registration', () => { if (alive) refresh() }).then((h) => { if (alive) deviceListener = h; else h.remove() })
-      CampusPush.addListener('noticeOpened', ({ id }) => { if (alive) openRef.current(id) }).then((h) => { if (alive) clickListener = h; else h.remove() })
-      readPending().catch(() => {})
+      CampusPush.addListener('noticeOpened', readPending).then((h) => { if (alive) clickListener = h; else h.remove() })
+      readPending()
     }
-    const resume = () => { if (document.visibilityState === 'visible') { refresh(); if (isAndroidPush()) readPending().catch(() => {}) } }
+    const resume = () => { if (document.visibilityState === 'visible') { refresh(); if (isAndroidPush()) readPending() } }
     document.addEventListener('visibilitychange', resume)
     return () => { alive = false; deviceListener?.remove(); clickListener?.remove(); document.removeEventListener('visibilitychange', resume) }
   }, [refresh])

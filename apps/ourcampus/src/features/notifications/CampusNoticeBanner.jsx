@@ -15,10 +15,10 @@ export function CampusNoticeBanner({ userId, information, covered, onOpen }) {
   useEffect(() => {
     setQueue(previous => {
       const current = previous.ownerId === userId ? previous : createNoticeQueue(userId)
-      if (!userId || information.ownerId !== userId || information.status !== 'ready') return current
+      if (!userId || information.ownerId !== userId || information.inboxStatus !== 'ready') return current
       return refreshNoticeQueue(current, userId, information.notices)
     })
-  }, [userId, information.ownerId, information.status, information.notices])
+  }, [userId, information.ownerId, information.inboxStatus, information.notices])
   const notice = visibleNotice(queue, userId, visible, covered)
   const noticeId = notice?.id
   useEffect(() => {

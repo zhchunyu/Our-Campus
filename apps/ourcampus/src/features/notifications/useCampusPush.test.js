@@ -48,11 +48,12 @@ const serverId = '12345678-1234-4123-8123-123456789123'
 const enabledDevice = { configured: true, enabled: true, permission: 'granted', installationId: 'install-1', cid: 'getui-device-1' }
 const success = { data: serverId, error: null }
 const session = (id) => ({ data: { session: { user: { id }, access_token: `${id}-test-token` } }, error: null })
-const onOpen = () => {}
+const onOpen = vi.fn()
 let device
 let userId
 let authReady
 let onRegistration
+let onNoticeOpened
 
 function render() {
   hooks.cursor = 0
@@ -79,6 +80,7 @@ beforeEach(() => {
   mocks.plugin.consumePendingNotice.mockResolvedValue({})
   mocks.plugin.addListener.mockImplementation(async (event, handler) => {
     if (event === 'registration') onRegistration = handler
+    if (event === 'noticeOpened') onNoticeOpened = handler
     return { remove() {} }
   })
   mocks.client.auth.getSession.mockImplementation(async () => session(userId))
@@ -94,6 +96,28 @@ afterEach(() => {
 })
 
 describe('push device confirmation', () => {
+  it('consumes a native notification click only once across listener, startup, and resume', async () => {
+    let pending = serverId
+    mocks.plugin.consumePendingNotice.mockImplementation(async () => {
+      const id = pending
+      pending = ''
+      return { id }
+    })
+    render()
+    await vi.waitFor(() => expect(onOpen).toHaveBeenCalledWith(serverId))
+    // Android stores the ID and retains the click event until the bridge listener is ready.
+    await onNoticeOpened({ id: serverId })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await Promise.resolve()
+    expect(onOpen).toHaveBeenCalledTimes(1)
+    // A later genuine tap on the same notice remains actionable.
+    pending = serverId
+    await onNoticeOpened({ id: serverId })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await Promise.resolve()
+    expect(onOpen).toHaveBeenCalledTimes(2)
+  })
+
   it('rejects an empty or false registration result', async () => {
     for (const data of [null, false, '']) {
       mocks.setHeader.mockResolvedValueOnce({ data, error: null })

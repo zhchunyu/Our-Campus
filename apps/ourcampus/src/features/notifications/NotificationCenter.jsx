@@ -5,13 +5,15 @@ import { PostImageGallery } from '../mobile/PostImageGallery.jsx'
 import { usePostImageDraft } from '../mobile/usePostImageDraft.js'
 import { safePostImagePaths } from '../../data/postImages.js'
 import { requireSupabase } from '../../data/supabaseClient.js'
+import { setCampusSubscription } from '../../data/notificationSubscriptions.js'
 import { campusDisplayText } from '../../data/campusPresentation.js'
-import { reportImageDetails, eventReportImagePaths, INFORMATION_KINDS, PUBLIC_INFORMATION_KINDS, REPORT_STATUS, informationError, newReportId, retryCampusReport, reviewCampusReport, setReportStatus, submitCampusReport } from '../../data/campusInformation.js'
+import { reportImageDetails, INFORMATION_KINDS, PUBLIC_INFORMATION_KINDS, REPORT_STATUS, informationError, newReportId, retryCampusReport, reviewCampusReport, setReportStatus, submitCampusReport } from '../../data/campusInformation.js'
 import { CampusPush, isAndroidPush } from '../../data/campusPush.js'
 import { orderRelevantNotices } from '../../data/notificationRelevance.js'
 import { AiChatReminderPreferences, NotificationPreferences } from './NotificationPreferences.jsx'
 import { HallNotificationPreferences } from './HallNotificationPreferences.jsx'
-import { getHallNotificationMessage, getCurrentHallNotificationDetail, hallNotificationRegion } from '../../data/hallNotifications.js'
+import { hallNotificationRegion } from '../../data/hallNotifications.js'
+import { useNotificationDetail } from './useNotificationDetail.js'
 import './notifications.css'
 import '../mobile/inner-canvas.css'
 
@@ -82,7 +84,7 @@ function pushStatusMessage(push) {
   return '正在向服务端登记此设备…'
 }
 
-export function NotificationCenter({ auth, information, push, preferences, favoriteIds, locations, onClose, onOpenLogin, onSelectLocation, onPlanRouteToLocation, onOpenChat, initialDraft, noticeId, initialReportId = null, initialTab = 'messages' }) {
+export function NotificationCenter({ auth, information, push, preferences, favoriteIds, locations, onClose, onOpenLogin, onSelectLocation, onPlanRouteToLocation, onOpenChat, initialDraft, noticeId, noticeOpenSeq = 0, initialReportId = null, initialTab = 'messages' }) {
   const userId = auth.user?.id
   const [tab, setTab] = useState(initialDraft ? 'publish' : initialTab === 'review' && auth.role !== 'manager' ? 'messages' : initialTab)
   const [draft, setDraft] = useState(() => blankDraft(initialDraft))
@@ -91,7 +93,10 @@ export function NotificationCenter({ auth, information, push, preferences, favor
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
-  const [detail, setDetail] = useState(null)
+  const { detail, showNotice, dismiss } = useNotificationDetail({
+    userId, noticeId, noticeOpenSeq, information, onOpen: () => setTab('messages'), setError,
+  })
+  const changeTab = next => { dismiss(); setTab(next) }
   const locatedReport = useRef(null)
   useEffect(() => {
     if (tab !== 'reports' || !initialReportId || !userId || !information.reports.some(report => report.id === initialReportId && report.author_id === userId)) return
@@ -104,7 +109,11 @@ export function NotificationCenter({ auth, information, push, preferences, favor
   useEffect(() => { setConsent(false) }, [userId])
   const [subscribeLocation, setSubscribeLocation] = useState('')
   const [subscribeKind, setSubscribeKind] = useState('')
-  const goBack = () => { if (!busy) { if (tab === 'messages' && detail) setDetail(null); else onClose() } }
+  const goBack = () => {
+    if (busy) return
+    dismiss()
+    if (tab !== 'messages' || !detail) onClose()
+  }
   useBackLayer(true, goBack, 85)
   const dialog = useRef(null)
   const userRef = useRef(auth.user?.id); userRef.current = auth.user?.id
@@ -124,26 +133,7 @@ export function NotificationCenter({ auth, information, push, preferences, favor
     window.addEventListener('keydown', key)
     return () => { window.removeEventListener('keydown', key); previous?.focus() }
   }, [onClose])
-  useEffect(() => { setDetail(null); setError(''); setSuccess(''); setBusy(false); if (draftOwner.current !== userId) { draftOwner.current = userId; setDraft(blankDraft()) } }, [userId])
-  const chatDetailId = detail?.notice.related_type === 'message' ? detail.notice.id : null
-  useEffect(() => {
-    if (!chatDetailId || !userId) return undefined
-    let live = true
-    const refresh = async () => {
-      try {
-        const current = await getCurrentHallNotificationDetail(detail.notice, userId)
-        if (!live || userRef.current !== userId) return
-        setDetail(previous => previous?.notice.id === chatDetailId ? current : previous)
-        if (!current) setError('这条聊天消息已撤回，或聊天提醒已取消。')
-      } catch (error) {
-        if (!live || userRef.current !== userId) return
-        setDetail(previous => previous?.notice.id === chatDetailId ? null : previous)
-        setError(informationError(error))
-      }
-    }
-    refresh()
-    return () => { live = false }
-  }, [chatDetailId, userId, information.notices])
+  useEffect(() => { setError(''); setSuccess(''); setBusy(false); if (draftOwner.current !== userId) { draftOwner.current = userId; setDraft(blankDraft()) } }, [userId])
   const run = async (fn, text) => {
     if (busy) return
     const actor = userId
@@ -152,41 +142,6 @@ export function NotificationCenter({ auth, information, push, preferences, favor
     catch (e) { if (userRef.current === actor) setError(informationError(e)) }
     finally { if (userRef.current === actor) setBusy(false) }
   }
-  const showNotice = async (notice) => {
-    const actor = userId
-    if (!notice || notice.recipient_id !== actor) return
-    let target = null
-    if (notice.related_type === 'event') {
-      const { data, error: failed } = await requireSupabase().from('campus_events').select('*').eq('id', notice.related_id).maybeSingle()
-      if (failed) throw failed
-      target = data
-      if (data) {
-        const reports = await requireSupabase().from('campus_reports').select('event_id,status,details').eq('event_id', data.id).eq('status', 'published').order('created_at', { ascending: false }).limit(20)
-        if (reports.error) throw reports.error
-        target = { ...data, imagePaths: eventReportImagePaths(reports.data, data.id) }
-      }
-    } else if (notice.related_type === 'message') {
-      target = await getHallNotificationMessage(notice)
-    } else if (['lost-found', 'feedback'].includes(notice.related_type)) {
-      const { data, error: failed } = await requireSupabase().from('campus_reports').select('*').eq('id', notice.related_id).maybeSingle()
-      if (failed) throw failed
-      target = data
-    }
-    if (userRef.current !== actor) return
-    setDetail({ notice, target }); setTab('messages')
-    await information.markRead(notice.id)
-  }
-  useEffect(() => {
-    if (!noticeId || !userId || !/^[0-9a-f-]{36}$/i.test(noticeId)) return undefined
-    let live = true
-    requireSupabase().from('notifications').select('*').eq('id', noticeId).eq('recipient_id', userId).maybeSingle().then(async ({ data, error: failed }) => {
-      if (!live) return
-      if (failed) { setError(informationError(failed)); return }
-      if (!data) { setError('这条通知已移除，或不属于当前账号。'); return }
-      try { await showNotice(data) } catch (e) { if (live) setError(informationError(e)) }
-    })
-    return () => { live = false }
-  }, [noticeId, userId])
   const publish = (e) => {
     e.preventDefault()
     if (photos.busy) return
@@ -209,26 +164,27 @@ export function NotificationCenter({ auth, information, push, preferences, favor
     e.preventDefault()
     run(async () => {
       if (subscribeKind === 'activity' && preferences?.status !== 'ready') throw new Error('活动提醒服务尚未升级，请稍后再试。')
-      const { error: failed } = await requireSupabase().from('campus_subscriptions').insert({ location_id: subscribeLocation, kind: subscribeKind })
-      if (failed && failed.code !== '23505') throw failed
+      await setCampusSubscription({ userId, locationId: subscribeLocation, kind: subscribeKind, enabled: true })
       await information.refresh()
     }, '订阅已保存。施工、封路和停水停电通知仍会面向所有注册用户。')
   }
   const reports = information.reports.filter((r) => r.author_id === userId)
+  const pageStatus = tab === 'messages' ? information.inboxStatus ?? information.status : information.status
+  const pageError = error || (tab === 'messages' ? information.inboxError ?? information.error : information.error)
   const pending = information.reports.filter((r) => ['submitted', 'analyzed'].includes(r.status) && !['lost', 'found'].includes(r.kind))
   return <div className="information-page" role="dialog" aria-modal="true" aria-labelledby="information-title" ref={dialog}>
     <div className="information-frame">
-      <header><button aria-label="返回" onClick={goBack} disabled={busy}><ArrowLeft size={20} /></button><div><h2 id="information-title">{{ messages: '消息', publish: '发布校园信息', reports: '我的上报', subscriptions: '通知设置', review: '校园信息审核' }[tab]}</h2></div><button aria-label="通知设置" aria-pressed={tab === 'subscriptions'} disabled={busy} onClick={() => setTab('subscriptions')}><Settings2 size={20} /></button><button aria-label="刷新消息" disabled={busy} onClick={() => run(async () => { await information.refresh(); await preferences?.refresh?.() })}><RefreshCw size={18} /></button></header>
-      <nav aria-label="消息分类"><button type="button" className={tab === 'messages' ? 'active' : ''} aria-pressed={tab === 'messages'} disabled={busy} onClick={() => setTab('messages')}>提醒{information.unread > 0 && <span className="information-unread-count">{information.unread}</span>}</button><button type="button" disabled={busy || !onOpenChat} onClick={() => onOpenChat?.(undefined, null, { tab, noticeId: tab === 'messages' ? detail?.notice?.id ?? null : null })}>地区聊天</button><button type="button" className={tab === 'reports' ? 'active' : ''} aria-pressed={tab === 'reports'} disabled={busy} onClick={() => setTab('reports')}>我的上报</button>{manager && <button type="button" className={tab === 'review' ? 'active' : ''} aria-pressed={tab === 'review'} disabled={busy} onClick={() => setTab('review')}>管理审核</button>}</nav>
+      <header><button aria-label="返回" onClick={goBack} disabled={busy}><ArrowLeft size={20} /></button><div><h2 id="information-title">{{ messages: '消息', publish: '发布校园信息', reports: '我的上报', subscriptions: '通知设置', review: '校园信息审核' }[tab]}</h2></div><button aria-label="通知设置" aria-pressed={tab === 'subscriptions'} disabled={busy} onClick={() => changeTab('subscriptions')}><Settings2 size={20} /></button><button aria-label="刷新消息" disabled={busy} onClick={() => run(async () => { await information.refresh(); await preferences?.refresh?.() })}><RefreshCw size={18} /></button></header>
+      <nav aria-label="消息分类"><button type="button" className={tab === 'messages' ? 'active' : ''} aria-pressed={tab === 'messages'} disabled={busy} onClick={() => changeTab('messages')}>提醒{information.unread > 0 && <span className="information-unread-count">{information.unread}</span>}</button><button type="button" disabled={busy || !onOpenChat} onClick={() => onOpenChat?.(undefined, null, { tab, noticeId: tab === 'messages' ? detail?.notice?.id ?? null : null })}>地区聊天</button><button type="button" className={tab === 'reports' ? 'active' : ''} aria-pressed={tab === 'reports'} disabled={busy} onClick={() => changeTab('reports')}>我的上报</button>{manager && <button type="button" className={tab === 'review' ? 'active' : ''} aria-pressed={tab === 'review'} disabled={busy} onClick={() => changeTab('review')}>管理审核</button>}</nav>
       <div className="information-scroll">
         {!userId ? <section className="information-empty"><Bell size={38} /><h3>{tab === 'publish' ? '登录后发布校园信息' : tab === 'subscriptions' ? '登录后管理订阅与通知' : tab === 'reports' ? '登录后查看我的上报' : '登录后接收校园通知'}</h3><p>使用校园账号，连接与你相关的信息。</p><button onClick={onOpenLogin}>登录 / 注册</button></section> : <>
-          {(error || information.error) && <p className="information-error" role="alert">{error || information.error}</p>}
+          {pageError && <p className="information-error" role="alert">{pageError}</p>}
           {success && <p className="information-success" role="status">{success}</p>}
-          {information.status === 'loading' && <p role="status">正在连接校园信息服务…</p>}
+          {pageStatus === 'loading' && <p role="status">正在连接校园信息服务…</p>}
           {tab === 'messages' && <>
-            {detail ? <section className="information-card"><button className="information-text-button" onClick={() => setDetail(null)}>返回消息列表</button><h3>{campusDisplayText(detail.notice.title)}</h3><p>{campusDisplayText(detail.notice.related_type === 'message' ? (detail.target?.content || (detail.target ? '图片消息' : '这条聊天消息已撤回或不可查看。')) : (detail.target?.impact ?? detail.target?.body ?? detail.notice.body))}</p><PostImageGallery paths={detail.target?.imagePaths || detail.target?.image_paths || detail.target?.details?.image_paths} viewerId={userId} label="通知照片" /><HallNotificationSourceAction notice={detail.notice} target={detail.target} onOpenChat={(regionId, messageId) => onOpenChat?.(regionId, messageId, { tab, noticeId: detail.notice.id })} /><MatchEvidence notice={detail.notice} /><small>{time(detail.notice.created_at)}</small>{detail.target?.status && <p className="information-tag">{REPORT_STATUS[detail.target.status] ?? (detail.target.status === 'closed' ? '通知已结束' : Date.parse(detail.target.end_at) <= Date.now() ? '通知已过期' : '有效通知')}</p>}{detail.target?.details?.contact && <p>联系 / 领取方式：{campusDisplayText(detail.target.details.contact)}</p>}{detail.target?.location_id && <div className="information-actions"><button onClick={() => onSelectLocation(detail.target.location_id)}><MapPin size={15} />查看地点</button><button onClick={() => onPlanRouteToLocation(detail.target.location_id)}>导航到这里</button></div>}</section>
+            {detail ? <section className="information-card"><button className="information-text-button" onClick={dismiss}>返回消息列表</button><h3>{campusDisplayText(detail.notice.title)}</h3><p>{campusDisplayText(detail.notice.related_type === 'message' ? (detail.target?.content || (detail.target ? '图片消息' : '这条聊天消息已撤回或不可查看。')) : (detail.target?.impact ?? detail.target?.body ?? detail.notice.body))}</p><PostImageGallery paths={detail.target?.imagePaths || detail.target?.image_paths || detail.target?.details?.image_paths} viewerId={userId} label="通知照片" /><HallNotificationSourceAction notice={detail.notice} target={detail.target} onOpenChat={(regionId, messageId) => onOpenChat?.(regionId, messageId, { tab, noticeId: detail.notice.id })} /><MatchEvidence notice={detail.notice} /><small>{time(detail.notice.created_at)}</small>{detail.target?.status && <p className="information-tag">{REPORT_STATUS[detail.target.status] ?? (detail.target.status === 'closed' ? '通知已结束' : Date.parse(detail.target.end_at) <= Date.now() ? '通知已过期' : '有效通知')}</p>}{detail.target?.details?.contact && <p>联系 / 领取方式：{campusDisplayText(detail.target.details.contact)}</p>}{detail.target?.location_id && <div className="information-actions"><button onClick={() => onSelectLocation(detail.target.location_id)}><MapPin size={15} />查看地点</button><button onClick={() => onPlanRouteToLocation(detail.target.location_id)}>导航到这里</button></div>}</section>
               : <><div className="information-list-heading"><span>重要和与你相关的提醒</span><button disabled={busy || !information.unread} onClick={() => run(() => information.markRead(), '已全部标为已读')}>全部已读</button></div>
-                {!information.notices.length && information.status === 'ready' && <div className="information-empty"><Bell size={36} /><h3>暂时没有新通知</h3><p>重要校园通知、你订阅的聊天新消息、相关活动和可能匹配的失物线索会出现在这里。</p></div>}
+                {!information.notices.length && pageStatus === 'ready' && <div className="information-empty"><Bell size={36} /><h3>暂时没有新通知</h3><p>重要校园通知、你订阅的聊天新消息、相关活动和可能匹配的失物线索会出现在这里。</p></div>}
                 {orderRelevantNotices(information.notices).map((n) => <button className={`information-notice${n.read_at ? '' : ' unread'}`} key={n.id} disabled={busy} onClick={() => run(() => showNotice(n))}><span className="information-notice-icon"><Bell size={19} /></span><span><strong>{campusDisplayText(n.title)}</strong><p>{campusDisplayText(n.body)}</p>{n.reason && <small className="information-notice-reason">{n.priority >= 3 ? '优先提醒' : '与你相关'} · {campusDisplayText(n.reason)}</small>}<small>{time(n.created_at)}</small></span><ChevronRight size={17} /></button>)}
                 {information.more && <button className="information-text-button" disabled={busy} onClick={() => run(information.loadMore)}>查看更早消息</button>}
               </>}
@@ -253,7 +209,7 @@ export function NotificationCenter({ auth, information, push, preferences, favor
             </section>}
             {isAndroidPush() && push.error && <p className="information-error" role="status">{push.error}</p>}
             {isAndroidPush() && push.status.permission === 'unknown' && push.error && <button className="information-text-button" disabled={push.busy} onClick={push.refresh}>重新读取设备通知状态</button>}
-<section className="information-card"><h3>只接收与你相关的信息</h3><p>按地点和类型订阅；公共施工、封路和停水停电通知自动面向全体注册用户。</p><form onSubmit={subscribe}><label>地点<select value={subscribeLocation} onChange={(e) => setSubscribeLocation(e.target.value)}><option value="">全部地点</option>{locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select></label><label>类别<select value={subscribeKind} onChange={(e) => setSubscribeKind(e.target.value)}><option value="">全部类别</option>{Object.entries(INFORMATION_KINDS).map(([value, label]) => <option key={value} value={value} disabled={value === 'activity' && preferences?.status !== 'ready'}>{label}</option>)}</select></label><button className="information-primary" disabled={busy || information.status !== 'ready'}><Check size={16} />保存订阅</button></form></section>{information.subscriptions.filter((s) => s.kind !== 'hall-message').map((s) => <div className="information-subscription" key={`${s.location_id}:${s.kind}`}><span>{locations.find((l) => l.id === s.location_id)?.name ?? '全部地点'} · {INFORMATION_KINDS[s.kind] ?? '全部类别'}</span><button aria-label="取消此订阅" disabled={busy} onClick={() => run(async () => { const { error: failed } = await requireSupabase().from('campus_subscriptions').delete().eq('user_id', userId).eq('location_id', s.location_id).eq('kind', s.kind); if (failed) throw failed; await information.refresh() }, '已取消订阅')}><X size={16} /></button></div>)}</>}
+<section className="information-card"><h3>只接收与你相关的信息</h3><p>按地点和类型订阅；公共施工、封路和停水停电通知自动面向全体注册用户。</p><form onSubmit={subscribe}><label>地点<select value={subscribeLocation} onChange={(e) => setSubscribeLocation(e.target.value)}><option value="">全部地点</option>{locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select></label><label>类别<select value={subscribeKind} onChange={(e) => setSubscribeKind(e.target.value)}><option value="">全部类别</option>{Object.entries(INFORMATION_KINDS).map(([value, label]) => <option key={value} value={value} disabled={value === 'activity' && preferences?.status !== 'ready'}>{label}</option>)}</select></label><button className="information-primary" disabled={busy || information.status !== 'ready'}><Check size={16} />保存订阅</button></form></section>{information.subscriptions.filter((s) => s.kind !== 'hall-message').map((s) => <div className="information-subscription" key={`${s.location_id}:${s.kind}`}><span>{locations.find((l) => l.id === s.location_id)?.name ?? '全部地点'} · {INFORMATION_KINDS[s.kind] ?? '全部类别'}</span><button aria-label="取消此订阅" disabled={busy} onClick={() => run(async () => { await setCampusSubscription({ userId, locationId: s.location_id, kind: s.kind, enabled: false }); await information.refresh() }, '已取消订阅')}><X size={16} /></button></div>)}</>}
           {tab === 'review' && manager && <><p className="information-small">AI 只生成草稿。请确认现场信息和有效时间；施工等公共通知将全员发送。最近显示 100 条上报。</p>{pending.map((r) => <ReviewCard key={r.id} report={r} locations={locations} events={information.events} onDone={information.refresh} busy={busy} run={run} viewerId={userId} />)}{!pending.length && <p className="information-empty">没有待审核信息。</p>}{information.events.map((e) => <section className="information-card" key={e.id}><span className="information-tag">{e.informationScope === 'all' ? '全员通知' : '订阅通知'}</span><h3>{e.title}</h3><p>{e.impact}</p><button disabled={busy} onClick={() => run(async () => { const { error: failed } = await requireSupabase().rpc('campus_close_information_event', { p_id: e.id }); if (failed) throw failed; await information.refresh() }, '事件已结束，更新通知已加入队列')}>确认事件结束</button></section>)}</>}
         </>}
       </div>

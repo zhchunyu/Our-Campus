@@ -36,7 +36,37 @@ export function AiChatReminderPreferences({ userId, busy, run }) {
   </section>
 }
 
-export function NotificationPreferences({ preferences, favoriteIds = [], locations, busy, run }) {
+export function NotificationPreferences({ preferences, favoriteIds = [], locations = [], busy, run }) {
+  const cloudIds = preferences.value.favorite_location_ids
+  const pending = [...new Set(favoriteIds)].filter(id => !cloudIds.includes(id)).slice(0, 100)
+  return <>
+    <section className="information-card information-preferences">
+      <h3>云端收藏地点</h3>
+      {preferences.error && <p className="information-small" role="status">{preferences.error}</p>}
+      {preferences.status === 'loading' && <p role="status">正在读取云端收藏…</p>}
+      {preferences.favoritesReady && <>
+        <p>云端连接正常时，新增或取消收藏会同步到当前账号。以前的本机收藏可手动追加，不会覆盖云端收藏或路线。</p>
+        {(preferences.status === 'favorites-only' || preferences.value.activity_location_ids) && <small>如需按收藏地点匹配公开聊天，请在上方开启相关聊天提醒并勾选收藏地点匹配。</small>}
+        {cloudIds.length === 0 && <p className="information-small">这个账号还没有云端收藏。</p>}
+        {cloudIds.map(id => {
+          const name = locations.find(place => place.id === id)?.name ?? id
+          return <div className="information-subscription" key={id}><span>{name}</span>
+            <button type="button" className="information-text-button" disabled={busy} aria-label={`移除云端收藏 ${name}`}
+              onClick={() => run(() => preferences.setFavorite(id, false), '已移除云端收藏，本机收藏仍保留。')}>仅从云端移除</button>
+          </div>
+        })}
+        {pending.length > 0 && <button type="button" className="information-primary" disabled={busy}
+          onClick={() => run(() => preferences.syncFavorites(pending), `已将本机 ${pending.length} 个收藏追加到当前账号。`)}>同步本机 {pending.length} 个收藏</button>}
+      </>}
+      <button type="button" className="information-text-button" disabled={busy || preferences.status === 'loading'}
+        onClick={() => run(() => preferences.refresh())}>重新读取云端收藏</button>
+    </section>
+    {preferences.status === 'ready' && <CampusInterestPreferences preferences={preferences} locations={locations} busy={busy} run={run} />}
+  </>
+}
+
+function CampusInterestPreferences({ preferences, locations, busy, run }) {
+  const activityIds = preferences.value.activity_location_ids
   const [keywords, setKeywords] = useState('')
   const interests = JSON.stringify(preferences.value.interest_keywords)
   useEffect(() => { setKeywords(preferences.value.interest_keywords.join('、')) }, [interests])
@@ -49,16 +79,25 @@ export function NotificationPreferences({ preferences, favoriteIds = [], locatio
       await preferences.save({ interest_keywords: values })
     }, '兴趣已保存，之后只对相关的新动态提醒。')
   }
-  const favorites = preferences.value.favorite_location_ids.map((id) => locations.find((l) => l.id === id)?.name).filter(Boolean)
   return <section className="information-card information-preferences">
     <h3>只提醒重要和与你相关的事</h3>
-    <p>这里接收重要校园通知、可能匹配的失物线索，以及收藏地点或明确兴趣相关的动态。聊天新消息可在上方按地区开启。</p>
-    {preferences.error && <p className="information-small" role="status">{preferences.error}</p>}
-    {preferences.status === 'loading' && <p role="status">正在读取提醒偏好…</p>}
+    <p>这里接收重要校园通知、可能匹配的失物线索，以及关注地点或明确兴趣相关的动态。聊天新消息可在上方按地区开启。</p>
     <label className="information-consent"><input type="checkbox" disabled={disabled} checked={preferences.value.match_alerts} onChange={(e) => run(() => preferences.save({ match_alerts: e.target.checked }), '失物匹配提醒偏好已保存。')} />提醒与我发布的失物信息可能匹配的线索</label>
-    <label className="information-consent"><input type="checkbox" disabled={disabled} checked={preferences.value.favorite_priority} onChange={(e) => run(() => preferences.save({ favorite_priority: e.target.checked }), '收藏地点提醒偏好已保存。')} />关注收藏地点的相关活动与动态</label>
-    <small>{favorites.length ? `已关注收藏地点：${favorites.join('、')}` : '收藏图书馆等地点后，可在这里接收相关活动提醒。'}</small>
-    {favoriteIds.length > 0 && <button type="button" className="information-text-button" disabled={disabled} onClick={() => run(() => preferences.save({ add_favorite_location_ids: favoriteIds }), '已将当前设备收藏加入本账号关注。')}>将当前收藏加入我的关注</button>}
+    <label className="information-consent"><input type="checkbox" disabled={disabled} checked={preferences.value.favorite_priority} onChange={(e) => run(() => preferences.save({ favorite_priority: e.target.checked }), '收藏地点提醒偏好已保存。')} />{activityIds ? '接收以下关注地点的活动与动态' : '关注收藏地点的相关活动与动态'}</label>
+    {activityIds && <>
+      <small>活动关注地点与账号收藏分开管理。移除账号收藏会停止按该收藏匹配聊天，仍关注的活动地点请在这里单独移除。</small>
+      {[...new Set([...activityIds, ...preferences.value.favorite_location_ids])].map(id => {
+        const name = locations.find(place => place.id === id)?.name ?? id
+        const active = activityIds.includes(id)
+        return <div className="information-subscription" key={id}><span>{name}</span>
+          <button type="button" className="information-text-button" disabled={disabled}
+            aria-label={(active ? '移除' : '添加') + '活动关注地点 ' + name}
+            onClick={() => run(() => preferences.setActivityPlace(id, !active), active ? '已移除活动关注地点。' : '已添加活动关注地点。')}>
+            {active ? '移除活动关注' : '添加活动关注'}
+          </button>
+        </div>
+      })}
+    </>}
     <form onSubmit={saveInterests}><label>我的兴趣<input value={keywords} onChange={(e) => setKeywords(e.target.value)} disabled={disabled} maxLength={260} placeholder="例如：阅读、篮球、志愿活动" /><small>用顿号或逗号分隔；不填写则不按兴趣词推荐。</small></label><button className="information-primary" disabled={disabled}>保存兴趣</button></form>
   </section>
 }

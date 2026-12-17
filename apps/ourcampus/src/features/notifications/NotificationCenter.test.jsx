@@ -13,6 +13,17 @@ const notice = { type: 'hall-message', related_type: 'message', related_id: 'ori
 const target = { id: 'original', region_id: 'living', content: '原消息' }
 
 describe('notification destinations', () => {
+  it('keeps the inbox usable on a separate campus feed failure and reports inbox errors on its own tab', () => {
+    const information = { ...defaults.information, status: 'error', error: '校园动态加载失败', inboxStatus: 'ready', inboxError: '' }
+    const html = renderToStaticMarkup(<notifications.NotificationCenter {...defaults} information={information} />)
+    expect(html).toContain('暂时没有新通知')
+    expect(html).not.toContain('校园动态加载失败')
+    const failed = { ...information, status: 'ready', inboxStatus: 'error', inboxError: '通知加载失败' }
+    const error = renderToStaticMarkup(<notifications.NotificationCenter {...defaults} information={failed} />)
+    expect(error).toContain('通知加载失败')
+    expect(error).not.toContain('暂时没有新通知')
+  })
+
   it('exposes reminders, the shared chat entrance, and my cloud reports', () => {
     const html = renderToStaticMarkup(<notifications.NotificationCenter {...defaults} />)
     expect(html).toContain('aria-label="消息分类"')
