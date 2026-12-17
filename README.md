@@ -96,10 +96,10 @@ npm run dev
 欢迎加入 **Our Campus 用户反馈群**，交流安装体验与使用建议。
 
 <p align="center">
-  <img src="docs/assets/wechat-feedback-2026-11-17.png" width="280" alt="Our Campus 微信用户反馈群二维码，2026 年 11 月 17 日更新，原图注明 11 月 24 日前有效">
+  <img src="docs/assets/wechat-feedback-2026-12-17.jpg" width="280" alt="Our Campus 微信用户反馈群二维码，2026 年 12 月 17 日更新，原图注明 12 月 24 日前有效">
 </p>
 
-二维码更新于 **2026-11-17**，原图注明 **11 月 24 日前有效**，以微信扫码后的实际提示为准。过期或群满时，请通过 [Issues](https://github.com/zhchunyu/Our-Campus/issues) 联系维护者更新；Issues 也是长期反馈入口。
+二维码更新于 **2026-12-17**，原图注明 **12 月 24 日前有效**，以微信扫码后的实际提示为准。过期或群满时，请通过 [Issues](https://github.com/zhchunyu/Our-Campus/issues) 联系维护者更新；Issues 也是长期反馈入口。
 
 反馈时附上**应用版本、设备型号、复现步骤和相关截图**。公开反馈请先遮挡账号、联系方式等个人资料。
 
