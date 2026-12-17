@@ -2,7 +2,9 @@
 
 以手机校园地图为入口，连接地点、导航、社区、账号、餐厅窗口和课表。前端使用 React + Vite，安卓使用 Capacitor，账号与社区聊天使用 Supabase；AI 通过服务端网关调用 AUV。
 
-本目录位于共享仓库的 `apps/ourcampus`。当前源码进入 **1.20 开发版（versionCode 21）**，新增11月10日AI上下文与相关聊天提醒；该开发版尚未打包。已用原证书构建并发布的 **1.19（versionCode 20）** 是 [GitHub 体验版](https://github.com/zhchunyu/Our-Campus/releases/tag/v1.19)，匿名回下载核验通过；Supabase 应用内更新仍由项目管理员发布，当前线上版本为 1.18。1.19 包含社区图片、精简个人页，以及本轮主动推送接入。安装与验证见 [1.19 主动推送发布交接](docs/releases/OurCampus-1.19-主动推送发布交接.md)，图片与个人页背景见 [开发交接](docs/releases/OurCampus-1.19-图片与个人页交接.md)。
+本目录位于共享仓库的 `apps/ourcampus`。Android 源码版本为 **1.20（versionCode 21）**。当前分支还包含 AUV、通知和推送的候选修改，已发布的同版本安装包不含这些修改。安装包和历史版本以 [GitHub Releases](https://github.com/zhchunyu/Our-Campus/releases) 为准，应用内更新另由项目后台管理。
+
+**维护入口**　[架构复查与上线验收](docs/architecture-review-2026-12-17.md) · [兴趣推送标准](docs/auv-interest-push-standard.md) · [聊天投递只读检查](scripts/interest-pilot/inspect-chat-delivery.sql) · [1.19 主动推送交接](docs/releases/OurCampus-1.19-主动推送发布交接.md) · [图片与个人页交接](docs/releases/OurCampus-1.19-图片与个人页交接.md)
 
 当前采用 **场景创新赛道** 要求，依据附件 1《场景创新赛道赛题及竞赛规则》和附件 2 技术报告参考大纲。材料要求、评分与七部分报告结构见 [场景创新赛道规则](../../archive/competition-rules/README.md)。旧 AI 软件创新赛道要求不再作为当前提交依据。
 
@@ -64,7 +66,7 @@ npm run android:share # 通过本机网络分享已生成的 APK
 
 1.16 调整：四个主页面采用奶白与森林绿的校园插画风格；我的主页支持头像、封面、签名、兴趣标签、配色和动效的本机装扮。首页保持全屏地图并保留品牌与花朵装饰，移除“全部地点”等分类框，修复热更新后校园标签消失。此次仅更新界面与本机主页装扮，业务接口保持原样；14 项针对性测试、APK 资源和同证书签名核对通过，实体手机仍待安装验收。
 
-## 1.18 应用内更新已上线
+## 历史记录 · 1.18 应用内更新
 
 2026-10-26已发布Supabase更新记录。1.17用户可在“我的 → 应用设置 → 检查更新”下载1.18；更早版本请先手动覆盖安装。公开下载及版本接口已校验，真实手机安装仍待验收。详见[上线记录](docs/releases/2026-10-26-1.18-应用内更新上线.md)。
 
@@ -116,4 +118,4 @@ output/pdf/                  技术方案书源文档与导出 PDF
 
 ## 2026-11-10 源码整合
 
-最新源码与1.19安装包不同：本人消息快速查询等后台修复已上线；新客户端情境与智能关联提醒开关需下一原签名安装包。版本、部署状态和实测范围见[发布与源码记录](../../docs/releases/2026-11-10-1.19-release-and-ai-source.md)。生产函数完整发布源另存于 [supabase/deployed/2026-11-10](supabase/deployed/2026-11-10/README.md)，不能用旧本地网关参考覆盖。
+当时的版本、发布状态和实测范围见[发布与源码记录](../../docs/releases/2026-11-10-1.19-release-and-ai-source.md)。[11 月 10 日函数归档](supabase/deployed/2026-11-10/README.md)保留作版本比对和回归测试。当前候选代码位于 `supabase/functions/`，部署前请先比对目标项目的实际版本和数据库结构，按[架构复查](docs/architecture-review-2026-12-17.md)分阶段验收。
