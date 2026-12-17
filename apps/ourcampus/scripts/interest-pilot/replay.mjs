@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { evaluateLocationInterest } from './policy.mjs'
+import { checkDecision } from './check-decision.mjs'
 
 const fixturePath = process.argv[2] ?? new URL('./fixtures.json', import.meta.url)
 const raw = await readFile(fixturePath)
@@ -23,6 +24,10 @@ for (const row of cases) {
   assert(typeof row.eventId === 'string' && row.eventId.length, row.id)
   assert(typeof row.hardCase === 'boolean' && typeof row.description === 'string', row.id)
   assert(allowed.has(row.expected.action) && typeof row.expected.reason === 'string', row.id)
+  if (row.expected.action === 'digest') {
+    assert(['digest','delayed_individual'].includes(row.expected.scheduleKind),row.id)
+    assert(Number.isFinite(row.expected.plannedInMinutes) && row.expected.plannedInMinutes >= 0,row.id)
+  }
   ids.add(row.id)
   const eventKey = JSON.stringify(Object.fromEntries(Object.entries(row.event).sort()))
   if (distinctEvents.has(row.eventId)) assert.equal(distinctEvents.get(row.eventId),eventKey,'Event fields vary for '+row.eventId)
@@ -33,33 +38,26 @@ for (const row of cases) {
   actions[result.action]++
   if (result.scheduleKind) scheduledKinds[result.scheduleKind]++
   if (row.hardCase) hard++
-  if (result.action !== row.expected.action || result.reason !== row.expected.reason) {
+  const check = checkDecision(row, result)
+  if (!check.matchesAction || result.reason !== row.expected.reason) {
     mismatches.push({ id:row.id, expected:row.expected, actual:result })
   }
   if (row.expected.action === 'now') {
     expectedImmediate++
-    if (result.action === 'now') immediateHits++
+    if (check.matchesAction && !check.critical) immediateHits++
   }
   if (nowOrScheduled.has(result.action)) {
     planned++
-    if (result.action === row.expected.action) sound++
+    if (check.matchesAction && !check.critical) sound++
     if (row.hardCase) hardLeaks++
-    if (!row.user.canView || !row.user.optedIn || row.user.isAuthor || row.user.alreadyRead || row.user.duplicate
-        || row.event.provenance === 'public' || row.event.usefulUntil === null
-        || !['active','upcoming'].includes(row.event.state) || !row.user.systemEnabled
-        || !(row.user.subscribed || row.user.favoriteOptIn) || row.user.interestSendsToday >= 2
-        || row.user.deliveryMode === 'inbox'
-        || result.plannedInMinutes < Math.max(0, row.user.quietUntil ?? 0)
-        || result.plannedInMinutes >= row.event.usefulUntil) {
-      critical.push(row.id)
-    }
+    if (check.critical) critical.push(row.id)
   }
 }
 const rate = (correct,total) => total === 0 ? null : correct/total
 const precision = rate(sound,planned)
 const immediateRecall = rate(immediateHits,expectedImmediate)
 const result = {
-  policyVersion:'location-interest-shadow-v1',
+  policyVersion:'location-interest-shadow-v2',
   fixtureFile:typeof fixturePath === 'string' ? fixturePath : fileURLToPath(fixturePath).split(/[\\/]/).pop(),
   fixtureSha256:createHash('sha256').update(raw).digest('hex'),
   evidence:'synthetic_policy_replay',

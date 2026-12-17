@@ -1,4 +1,5 @@
 const kinds = new Set(['closure', 'opening', 'other'])
+const scopes = new Set(['all', 'subscribers'])
 const sources = new Set(['official', 'reviewed', 'public'])
 const states = new Set(['active', 'upcoming', 'unknown', 'historical', 'negated', 'withdrawn'])
 const modes = new Set(['immediate', 'digest', 'inbox'])
@@ -19,6 +20,9 @@ function nullableTime(value) {
 function valid(event, user) {
   return event && user
     && kinds.has(event.kind) && sources.has(event.provenance) && states.has(event.state)
+    && scopes.has(event.informationScope)
+    && Number.isSafeInteger(event.revision) && event.revision > 0
+    && Number.isSafeInteger(event.currentRevision) && event.currentRevision > 0
     && typeof event.timeSensitive === 'boolean' && nullableTime(event.usefulUntil)
     && modes.has(user.deliveryMode) && nullableTime(user.quietUntil) && nullableTime(user.digestAt)
     && Number.isSafeInteger(user.interestSendsToday) && user.interestSendsToday >= 0
@@ -28,6 +32,8 @@ function valid(event, user) {
 /**
  * Returns a shadow-only decision from server-verified fields. Authorization and
  * provenance must already be resolved by a trusted reader of the business data.
+ * Compare the candidate revision with a fresh source read. Never default an
+ * unknown publication scope to the subscribers route.
  * All times are minutes from a common decision clock. No I/O occurs here.
  */
 export function evaluateLocationInterest(event, user) {
@@ -38,6 +44,8 @@ export function evaluateLocationInterest(event, user) {
   if (user.isAuthor) return decision('skip', 'self_authored')
   if (user.alreadyRead) return decision('skip', 'already_read')
   if (user.duplicate) return decision('skip', 'duplicate')
+  if (event.informationScope === 'all') return decision('skip', 'public_route')
+  if (event.revision !== event.currentRevision) return decision('skip', 'revision_mismatch')
   if (inactiveStates.has(event.state)) return decision('skip', 'inactive_source')
   if (event.usefulUntil !== null && event.usefulUntil <= 0) return decision('skip', 'expired')
 
